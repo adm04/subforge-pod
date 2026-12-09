@@ -62,7 +62,7 @@ docs/             screenshots for this README
 
 ## Deploying
 
-The site is served by GitHub Pages from the `main` branch root. `.nojekyll` makes Pages serve the files as they are.
+The site is served by GitHub Pages from the `main` branch root. `.nojekyll` makes Pages serve the files as they are. Step-by-step setup, updating and troubleshooting are in [DEPLOYMENT.md](DEPLOYMENT.md).
 
 ## Credits
 
