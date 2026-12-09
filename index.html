@@ -1,0 +1,455 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SUBFORGE Pod · 3D Player</title>
+<meta name="claude:search" content="A 3D handheld music player model in a dark, tactile hardware style that you can rotate in the browser. Its scroll wheel works like a big matte knob with a glowing violet-to-orange value ring, and its glass screen shows the playing song with sub bass bands, a spectrum, cover art and a scope. Also called a 3D product render, portable media player mock-up, or skeuomorphic device prototype.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE: premium hardware launch, calm and tactile
+   IDEA: the SUBFORGE plugin made into a pocket device you can pick up
+   PICTURE: the 3D player, matte graphite with a gunmetal rim, knob-like wheel with a glowing value ring
+   COLOUR and TYPE: slate studio, violet #6a52ff + orange #ff8a3a + pink glow; Manrope
+   LAYOUT: full-bleed stage, caption top-left, finishes and hints along the bottom */
+html,body{margin:0;height:100%;overflow:hidden;background:#272934;color:#d9dce2;font-family:'Manrope',system-ui,sans-serif}
+#stage{position:fixed;inset:0;background:radial-gradient(70% 65% at 50% 42%,#4a4e5d 0%,#363946 48%,#22242d 100%)}
+#gl{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+#gl.grabbing{cursor:grabbing}
+.cap{position:absolute;left:clamp(16px,4vw,48px);top:clamp(16px,4vh,40px);pointer-events:none}
+.cap h1{margin:0;font-size:clamp(22px,2.6vw,34px);font-weight:800;letter-spacing:.01em;color:#eef0f5;line-height:1.05;text-shadow:0 1px 1px rgba(0,0,0,.4)}
+.cap p{margin:8px 0 0;font-size:15px;line-height:1.5;color:#a3a8b5;max-width:34ch;font-weight:500}
+.bar{position:absolute;left:0;right:0;bottom:clamp(12px,3vh,28px);display:flex;flex-wrap:wrap;gap:12px 22px;justify-content:center;align-items:center;padding:0 16px}
+.sw{display:flex;gap:10px;align-items:center;padding:6px 10px;border-radius:24px;background:linear-gradient(180deg,#2b2d34,#232429);box-shadow:inset 0 1px 0 rgba(255,255,255,.1),0 0 0 1px rgba(0,0,0,.55),0 8px 16px rgba(0,0,0,.35)}
+.sw button{width:28px;height:28px;border-radius:50%;border:2px solid transparent;cursor:pointer;box-shadow:inset 0 2px 3px rgba(255,255,255,.3),inset 0 -3px 5px rgba(0,0,0,.4),0 2px 5px rgba(0,0,0,.5);outline-offset:3px}
+.sw button[aria-pressed=true]{border-color:#eef0f4}
+.btn{height:38px;padding:0 18px;border-radius:19px;border:0;color:#d4d7de;font:700 13px 'Manrope',sans-serif;letter-spacing:.04em;cursor:pointer;
+ background:linear-gradient(180deg,#30323a,#24262c);box-shadow:0 4px 8px rgba(0,0,0,.45),0 0 0 1px rgba(0,0,0,.7),inset 0 1px 0 rgba(255,255,255,.12)}
+.btn:hover{color:#fff}
+.hint{font-size:13px;line-height:1.4;color:#9096a3;text-align:center;font-weight:600}
+.hint b{color:#d3d6dd;font-weight:800}
+#drop{position:absolute;inset:0;display:none;align-items:center;justify-content:center;font-size:24px;font-weight:800;color:#eef0f5;background:rgba(20,21,28,.7)}
+#stage.drop #drop{display:flex}
+@media(max-width:600px){.cap p{display:none}.hint{font-size:12px}}
+</style>
+</head>
+<body>
+<div id="stage">
+<canvas id="gl"></canvas>
+<div class="cap"><h1>SUBFORGE Pod</h1><p>Drag to turn it around. Press the centre to play, spin the wheel like a knob.</p></div>
+<div class="bar">
+  <div class="sw" role="group" aria-label="Finish">
+    <button data-c="studio" aria-label="Studio black" style="background:#2a2c33"></button>
+    <button data-c="slate" aria-label="Slate" style="background:#5a5f6e"></button>
+    <button data-c="silver" aria-label="Silver" style="background:#d6d8dd"></button>
+    <button data-c="violet" aria-label="Violet" style="background:#5a4bff"></button>
+    <button data-c="sunset" aria-label="Sunset" style="background:#ff7a3a"></button>
+  </div>
+  <div class="hint"><b>Wheel</b> top: menu · left/right: skip 10s · centre: play/pause · spin: volume, or bass on the BASS screen</div>
+  <button class="btn" id="load">LOAD SONG</button>
+  <a class="btn" href="plugin.html" style="display:inline-flex;align-items:center;text-decoration:none">PLUGIN VIEW</a>
+</div>
+<div id="drop">DROP AUDIO FILE</div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+{
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const fmtT=s=>{if(!isFinite(s))return'0:00';s=Math.floor(s);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
+const F=(w,px)=>`${w} ${px}px Manrope, system-ui, sans-serif`;
+const stageEl=document.getElementById('stage'),cv=document.getElementById('gl');
+const VIO='#6a52ff',ORA='#ff8a3a',PINK='#ff6fa6';
+
+/* ---------- audio: two sub bands like the plugin ---------- */
+const audio=new Audio();audio.preload='auto';
+let actx=null,an,sub1,sub2,vol,clickBus,freq,timeBuf;
+let title='AKAI (Super Slowed + Reverb)',artist='UdieNnx';
+const S={volume:.8,bassDb:6,screen:0,everPlayed:false,overlay:0,overlayKind:'vol'};
+const SUB1F=45,SUB2F=90;
+function b64(b){const s=atob(b),u=new Uint8Array(s.length);for(let i=0;i<s.length;i++)u[i]=s.charCodeAt(i);return u}
+function loadBytes(bytes,type){const was=!audio.paused;audio.src=URL.createObjectURL(new Blob([bytes],{type:type||'audio/mpeg'}));if(was)play()}
+function initAudio(){
+  if(actx)return;
+  actx=new(window.AudioContext||window.webkitAudioContext)();
+  const src=actx.createMediaElementSource(audio);
+  sub1=actx.createBiquadFilter();sub1.type='peaking';sub1.frequency.value=SUB1F;sub1.Q.value=1.1;
+  sub2=actx.createBiquadFilter();sub2.type='peaking';sub2.frequency.value=SUB2F;sub2.Q.value=1.3;
+  const lim=actx.createDynamicsCompressor();lim.threshold.value=-2;lim.knee.value=0;lim.ratio.value=20;lim.attack.value=.002;lim.release.value=.1;
+  vol=actx.createGain();an=actx.createAnalyser();an.fftSize=16384;an.smoothingTimeConstant=.8;
+  src.connect(sub1).connect(sub2).connect(lim).connect(vol).connect(an).connect(actx.destination);
+  clickBus=actx.createGain();clickBus.gain.value=.22;clickBus.connect(actx.destination);
+  freq=new Float32Array(an.frequencyBinCount);timeBuf=new Float32Array(4096);
+  applyAudio();
+}
+function applyAudio(){if(!actx)return;const t=actx.currentTime;vol.gain.setTargetAtTime(S.volume*S.volume,t,.02);sub1.gain.setTargetAtTime(S.bassDb,t,.03);sub2.gain.setTargetAtTime(S.bassDb*.55,t,.03)}
+async function play(){initAudio();try{if(actx.state==='suspended')await actx.resume();await audio.play();S.everPlayed=true}catch(e){console.warn(e)}}
+function toggle(){audio.paused?play():audio.pause()}
+function tick(){if(!actx)return;const o=actx.createOscillator(),g=actx.createGain(),t=actx.currentTime;o.type='square';o.frequency.value=2200;g.gain.setValueAtTime(.16,t);g.gain.exponentialRampToValueAtTime(.001,t+.012);o.connect(g).connect(clickBus);o.start(t);o.stop(t+.02)}
+fetch('assets/track.mp3').then(r=>r.arrayBuffer()).then(b=>loadBytes(new Uint8Array(b))).catch(e=>console.warn('track load failed',e));
+const cover=new Image();cover.src='assets/cover.jpg';
+const fileIn=Object.assign(document.createElement('input'),{type:'file',accept:'audio/*'});
+const takeFile=async f=>{if(!f)return;loadBytes(new Uint8Array(await f.arrayBuffer()),f.type);title=f.name.replace(/\.[^.]+$/,'');artist='Your file'};
+fileIn.onchange=()=>{takeFile(fileIn.files[0]);fileIn.value=''};
+document.getElementById('load').onclick=()=>fileIn.click();
+addEventListener('dragover',e=>{e.preventDefault();stageEl.classList.add('drop')});
+addEventListener('dragleave',e=>{if(!e.relatedTarget)stageEl.classList.remove('drop')});
+addEventListener('drop',e=>{e.preventDefault();stageEl.classList.remove('drop');takeFile([...e.dataTransfer.files].find(f=>/audio|\.(mp3|wav|ogg|m4a|flac)$/i.test(f.type+f.name)))});
+
+/* ---------- scene ---------- */
+const renderer=new THREE.WebGLRenderer({canvas:cv,antialias:true,alpha:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.outputEncoding=THREE.sRGBEncoding;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.0;
+const scene=new THREE.Scene();
+const camera=new THREE.PerspectiveCamera(28,1,.1,200);
+{ // soft studio reflections
+  const env=new THREE.Scene();
+  env.add(new THREE.Mesh(new THREE.SphereGeometry(50,32,16),new THREE.MeshBasicMaterial({color:0x1c1e25,side:THREE.BackSide})));
+  const box=(w,h,x,y,z,c)=>{const m=new THREE.Mesh(new THREE.PlaneGeometry(w,h),new THREE.MeshBasicMaterial({color:c,side:THREE.DoubleSide}));m.position.set(x,y,z);m.lookAt(0,0,0);env.add(m)};
+  box(36,10,0,32,6,0xffffff);box(8,26,-30,4,12,0xcfd3ff);box(6,22,30,0,8,0xffd9c0);box(26,5,0,-10,-30,0x7a8090);box(10,8,0,10,32,0x6c7280);
+  scene.environment=new THREE.PMREMGenerator(renderer).fromScene(env,.03).texture;
+}
+scene.add(new THREE.HemisphereLight(0xe2e8ff,0x1d1f25,.45));
+const key=new THREE.DirectionalLight(0xffffff,1.0);key.position.set(-5,11,12);scene.add(key);
+const rimL=new THREE.DirectionalLight(0xb9a8ff,.55);rimL.position.set(-9,1,-6);scene.add(rimL);
+const rimR=new THREE.DirectionalLight(0xffb27a,.55);rimR.position.set(9,1,-6);scene.add(rimR);
+
+const W=6.2,H=10.4,D=1.0,R=.8,FZ=D/2+.12;
+function rr(w,h,r){const s=new THREE.Shape(),x=-w/2,y=-h/2;s.moveTo(x+r,y);s.lineTo(x+w-r,y);s.absarc(x+w-r,y+r,r,-Math.PI/2,0);s.lineTo(x+w,y+h-r);s.absarc(x+w-r,y+h-r,r,0,Math.PI/2);s.lineTo(x+r,y+h);s.absarc(x+r,y+h-r,r,Math.PI/2,Math.PI);s.lineTo(x,y+r);s.absarc(x+r,y+r,r,Math.PI,Math.PI*1.5);return s}
+function planarUV(geo,w,h,flip){const p=geo.attributes.position,uv=geo.attributes.uv;for(let i=0;i<p.count;i++)uv.setXY(i,(flip?-1:1)*p.getX(i)/w+.5,p.getY(i)/h+.5)}
+const canvasTex=(w,h)=>{const c=document.createElement('canvas');c.width=w;c.height=h;const t=new THREE.CanvasTexture(c);t.encoding=THREE.sRGBEncoding;t.anisotropy=8;return[c,c.getContext('2d'),t]};
+const dev=new THREE.Group();scene.add(dev);
+
+// shell: matte body + gunmetal rim
+const bodyMat=new THREE.MeshPhysicalMaterial({color:0x26282e,metalness:.25,roughness:.55,clearcoat:.15,clearcoatRoughness:.4});
+const rimMat=new THREE.MeshStandardMaterial({color:0x4a4e5a,metalness:.9,roughness:.32});
+const bodyGeo=new THREE.ExtrudeGeometry(rr(W-.2,H-.2,R),{depth:D,bevelEnabled:true,bevelThickness:.12,bevelSize:.1,bevelSegments:10,curveSegments:32});
+bodyGeo.center();dev.add(new THREE.Mesh(bodyGeo,[bodyMat,rimMat]));
+
+// front faceplate: painted like the plugin's module face
+const [faceCv,fg,faceTex]=canvasTex(1024,1720);
+const faceGeo=new THREE.ShapeGeometry(rr(W-.42,H-.42,R-.18),32);planarUV(faceGeo,W-.42,H-.42);
+const faceMat=new THREE.MeshPhysicalMaterial({map:faceTex,metalness:.2,roughness:.6,clearcoat:.2,clearcoatRoughness:.5});
+const face=new THREE.Mesh(faceGeo,faceMat);face.position.z=FZ+.002;dev.add(face);
+// lip ring between rim and faceplate
+const lip=new THREE.Mesh(new THREE.ShapeGeometry(rr(W-.24,H-.24,R-.08),32),new THREE.MeshStandardMaterial({color:0x0e0f12,roughness:.6}));lip.position.z=FZ+.001;dev.add(lip);
+
+// back plate
+const [backCv,bg,backTex]=canvasTex(512,860);
+const backGeo=new THREE.ShapeGeometry(rr(W-.3,H-.3,R-.05),32);planarUV(backGeo,W-.3,H-.3);
+const backMat=new THREE.MeshStandardMaterial({map:backTex,metalness:.95,roughness:.28});
+const back=new THREE.Mesh(backGeo,backMat);back.position.z=-FZ-.002;back.rotation.y=Math.PI;dev.add(back);
+{const jack=new THREE.Mesh(new THREE.CylinderGeometry(.17,.17,.1,32),new THREE.MeshStandardMaterial({color:0x050506,roughness:.6}));jack.position.set(1.7,H/2+.005,0);dev.add(jack);
+ const ring=new THREE.Mesh(new THREE.TorusGeometry(.2,.03,12,32),rimMat);ring.rotation.x=Math.PI/2;ring.position.set(1.7,H/2+.01,0);dev.add(ring);
+ const hold=new THREE.Mesh(new THREE.BoxGeometry(.8,.08,.3),new THREE.MeshStandardMaterial({color:0x111214,roughness:.5}));hold.position.set(-1.8,H/2+.01,0);dev.add(hold);
+ const nub=new THREE.Mesh(new THREE.BoxGeometry(.3,.1,.22),new THREE.MeshStandardMaterial({color:0xff8a3a,roughness:.4,emissive:0x5a2000}));nub.position.set(-2.0,H/2+.04,0);dev.add(nub);}
+
+// screen well: gunmetal ring, black bezel, glass, glow strip
+const SW=5.0,SH=3.75,SY=2.5;
+const sRing=new THREE.Mesh(new THREE.ShapeGeometry(rr(SW+.62,SH+.62,.42),24),rimMat);sRing.position.set(0,SY,FZ+.004);dev.add(sRing);
+const sBez=new THREE.Mesh(new THREE.ShapeGeometry(rr(SW+.44,SH+.44,.34),24),new THREE.MeshStandardMaterial({color:0x07080a,roughness:.35,metalness:.2}));sBez.position.set(0,SY,FZ+.007);dev.add(sBez);
+const [scr,sg,scrTex]=canvasTex(800,600);
+const screen=new THREE.Mesh(new THREE.PlaneGeometry(SW,SH),new THREE.MeshBasicMaterial({map:scrTex,toneMapped:false}));screen.position.set(0,SY,FZ+.01);dev.add(screen);
+const glass=new THREE.Mesh(new THREE.ShapeGeometry(rr(SW+.44,SH+.44,.34),24),new THREE.MeshPhysicalMaterial({color:0x000000,roughness:.04,transparent:true,opacity:.2,clearcoat:1}));glass.position.set(0,SY,FZ+.016);dev.add(glass);
+const [glowCv,gg,glowTex]=canvasTex(256,32);
+{const gr=gg.createRadialGradient(128,16,0,128,16,128);gr.addColorStop(0,'rgba(255,255,255,1)');gr.addColorStop(.35,'rgba(255,255,255,.5)');gr.addColorStop(1,'rgba(255,255,255,0)');gg.setTransform(1,0,0,.125,0,14);gg.fillStyle=gr;gg.fillRect(0,-128,256,256);glowTex.needsUpdate=true}
+const glowStrip=new THREE.Mesh(new THREE.PlaneGeometry(SW*.8,.16),new THREE.MeshBasicMaterial({map:glowTex,color:0x6a52ff,transparent:true,blending:THREE.AdditiveBlending,depthWrite:false,toneMapped:false}));
+glowStrip.position.set(0,SY-SH/2-.06,FZ+.018);dev.add(glowStrip);
+
+// wheel = one big knob
+const WY=-2.4,WR=2.15,CR=.78,WH=.12;
+const wheel=new THREE.Group();wheel.position.set(0,WY,FZ);dev.add(wheel);
+const wellRing=new THREE.Mesh(new THREE.RingGeometry(WR-.02,WR+.14,128),new THREE.MeshStandardMaterial({color:0x08090b,roughness:.7}));wellRing.position.z=.004;wheel.add(wellRing);
+const wSide=new THREE.Mesh(new THREE.CylinderGeometry(WR,WR,WH,128,1,true),rimMat);wSide.rotation.x=Math.PI/2;wSide.position.z=WH/2;wheel.add(wSide);
+const [wcv,wg,wTex]=canvasTex(1024,1024);
+const wheelTop=new THREE.Mesh(new THREE.CircleGeometry(WR,128),new THREE.MeshPhysicalMaterial({map:wTex,metalness:.15,roughness:.62,clearcoat:.1}));wheelTop.position.z=WH+.001;wheel.add(wheelTop);
+const cGroove=new THREE.Mesh(new THREE.RingGeometry(CR,CR+.07,96),new THREE.MeshStandardMaterial({color:0x07080a,roughness:.8}));cGroove.position.z=WH+.004;wheel.add(cGroove);
+const center=new THREE.Group();center.position.z=WH;wheel.add(center);
+const cSide=new THREE.Mesh(new THREE.CylinderGeometry(CR,CR,.08,96,1,true),rimMat);cSide.rotation.x=Math.PI/2;cSide.position.z=.04;center.add(cSide);
+const [ccv,cg,cTex]=canvasTex(512,512);
+const cTop=new THREE.Mesh(new THREE.CircleGeometry(CR,96),new THREE.MeshPhysicalMaterial({map:cTex,metalness:.15,roughness:.6}));cTop.position.z=.081;center.add(cTop);
+
+const FIN={
+  studio:{body:0x26282e,rim:0x4a4e5a,face:['#30323a','#24262c','#1e2025'],knob:['#464953','#2c2e35','#1b1c20'],ink:'#a4a9b5',engrave:'#4c505c'},
+  slate:{body:0x4d5260,rim:0x7a7f8c,face:['#5c6170','#4a4e5b','#3f4350'],knob:['#6c7180','#4b4f5c','#363945'],ink:'#d0d3db',engrave:'#383b46'},
+  silver:{body:0xcfd2d8,rim:0x9a9ea8,face:['#e4e6ea','#d3d6dc','#c6c9d0'],knob:['#f6f7f9','#dcdfe4','#c3c6cd'],ink:'#7c818d',engrave:'#b0b4bc'},
+  violet:{body:0x4a3fd8,rim:0x2e2a6a,face:['#5a4bff','#4a3fe0','#3c33c0'],knob:['#3a3d46','#26282e','#18191d'],ink:'#a4a9b5',engrave:'#352ca8'},
+  sunset:{body:0xe9692c,rim:0x6a3416,face:['#ff8a3a','#f0742f','#d9602a'],knob:['#3a3d46','#26282e','#18191d'],ink:'#a4a9b5',engrave:'#b8501f'},
+};
+let fin=FIN.studio;
+function paintFace(){
+  const w=1024,h=1720,g=fg,gr=g.createLinearGradient(0,0,0,h);gr.addColorStop(0,fin.face[0]);gr.addColorStop(.5,fin.face[1]);gr.addColorStop(1,fin.face[2]);
+  g.fillStyle=gr;g.fillRect(0,0,w,h);
+  // fine vertical brushing
+  g.globalAlpha=.018;for(let x=0;x<w;x+=3){g.fillStyle=Math.random()<.5?'#fff':'#000';g.fillRect(x,0,1.5,h)}g.globalAlpha=1;
+  // top light
+  const tl=g.createLinearGradient(0,0,0,60);tl.addColorStop(0,'rgba(255,255,255,.12)');tl.addColorStop(1,'rgba(255,255,255,0)');g.fillStyle=tl;g.fillRect(0,0,w,60);
+  // engraved wordmark between screen and wheel
+  const y=h*(.5-(0.3)/(H-.42))+40;
+  g.textAlign='center';g.textBaseline='middle';g.font=F(800,54);
+  g.fillStyle='rgba(0,0,0,.45)';g.fillText('SUBFORGE',w/2-12,y+2);g.fillStyle='rgba(255,255,255,.07)';g.fillText('SUBFORGE',w/2-12,y-2);g.fillStyle=fin.engrave;g.fillText('SUBFORGE',w/2-12,y);
+  const tw=g.measureText('SUBFORGE').width;
+  [[VIO,-14],[ORA,6]].forEach(([c,dy])=>{g.save();g.shadowColor=c;g.shadowBlur=14;g.fillStyle=c;g.beginPath();g.arc(w/2-12+tw/2+18,y+dy,7,0,7);g.fill();g.restore()});
+  faceTex.needsUpdate=true;
+}
+function paintBack(){
+  const g=bg;const gr=g.createLinearGradient(0,0,512,860);gr.addColorStop(0,'#c7cad1');gr.addColorStop(.5,'#9fa3ad');gr.addColorStop(1,'#7d818b');g.fillStyle=gr;g.fillRect(0,0,512,860);
+  g.globalAlpha=.06;for(let y=0;y<860;y+=2){g.fillStyle=Math.random()<.5?'#fff':'#000';g.fillRect(0,y,512,1)}g.globalAlpha=1;
+  g.textAlign='center';g.fillStyle='#5d616b';g.font=F(800,46);g.fillText('SUBFORGE',256,370);
+  g.beginPath();g.arc(256,250,48,0,Math.PI*2);g.lineWidth=5;g.strokeStyle='#5d616b';g.stroke();g.beginPath();g.arc(256,250,18,0,Math.PI*2);g.fillStyle='#5d616b';g.fill();
+  g.font=F(700,18);g.fillText('Designed by Audio Works',256,640);g.fillText('Bass Edition · 2026',256,668);
+  backTex.needsUpdate=true;
+}
+// knob face for the wheel, with value ring (-135..+135 like a plugin knob)
+let wheelVal=-1,wheelKind='';
+function paintWheel(force){
+  const val=S.screen===2?S.bassDb/18:S.volume,kind=S.screen===2?'bass':'vol';
+  if(!force&&Math.abs(val-wheelVal)<.001&&kind===wheelKind)return;wheelVal=val;wheelKind=kind;
+  const g=wg,c=512;g.clearRect(0,0,1024,1024);
+  const gr=g.createRadialGradient(c,c-330,40,c,c,560);gr.addColorStop(0,fin.knob[0]);gr.addColorStop(.45,fin.knob[1]);gr.addColorStop(1,fin.knob[2]);
+  g.fillStyle=gr;g.beginPath();g.arc(c,c,512,0,7);g.fill();
+  // inner sheen ring
+  g.strokeStyle='rgba(255,255,255,.06)';g.lineWidth=3;g.beginPath();g.arc(c,c,496,Math.PI*1.1,Math.PI*1.9);g.stroke();
+  // value track
+  const R1=452,a0=Math.PI*.75,a1=Math.PI*2.25;
+  g.lineCap='round';g.lineWidth=22;g.strokeStyle='rgba(0,0,0,.55)';g.beginPath();g.arc(c,c,R1,a0,a1);g.stroke();
+  g.lineWidth=14;g.strokeStyle='rgba(255,255,255,.05)';g.beginPath();g.arc(c,c,R1,a0,a1);g.stroke();
+  const ag=g.createLinearGradient(c-R1,0,c+R1,0);ag.addColorStop(0,VIO);ag.addColorStop(.55,PINK);ag.addColorStop(1,ORA);
+  g.save();g.shadowColor=val>.5?ORA:VIO;g.shadowBlur=26;g.strokeStyle=ag;g.lineWidth=14;g.beginPath();g.arc(c,c,R1,a0,a0+(a1-a0)*Math.max(.004,val));g.stroke();g.restore();
+  // end dots like the plugin knobs
+  [a0,a1,Math.PI*1.5].forEach(a=>{g.fillStyle='rgba(160,166,180,.6)';g.beginPath();g.arc(c+Math.cos(a)*(R1+34),c+Math.sin(a)*(R1+34),6,0,7);g.fill()});
+  // labels (engraved)
+  const ink=fin.ink,eng=(txt,x,y)=>{g.fillStyle='rgba(0,0,0,.55)';g.fillText(txt,x,y+2);g.fillStyle=ink;g.fillText(txt,x,y)};
+  g.textAlign='center';g.textBaseline='middle';g.font=F(800,46);eng('MENU',c,c-300);
+  g.font=F(700,24);g.fillStyle='rgba(164,169,181,.6)';g.fillText(kind==='bass'?'BASS':'VOLUME',c,c+232);
+  const shape=fn=>{g.fillStyle='rgba(0,0,0,.55)';g.save();g.translate(0,2);fn();g.restore();g.fillStyle=ink;fn()};
+  const tri=(x,y,s,dir)=>{g.beginPath();g.moveTo(x+dir*s,y);g.lineTo(x-dir*s,y-s);g.lineTo(x-dir*s,y+s);g.closePath();g.fill()};
+  shape(()=>{tri(c+300,c,20,1);tri(c+338,c,20,1);g.fillRect(c+358,c-20,8,40)});
+  shape(()=>{tri(c-300,c,20,-1);tri(c-338,c,20,-1);g.fillRect(c-366,c-20,8,40)});
+  shape(()=>{tri(c-28,c+310,20,1);g.fillRect(c+6,c+290,9,40);g.fillRect(c+22,c+290,9,40)});
+  g.lineCap='butt';wTex.needsUpdate=true;
+}
+let centerState=null;
+function paintCenter(){
+  const playing=!audio.paused;if(centerState===playing)return;centerState=playing;
+  const g=cg,c=256;g.clearRect(0,0,512,512);
+  const gr=g.createRadialGradient(c,c-160,20,c,c,280);gr.addColorStop(0,fin.knob[0]);gr.addColorStop(.5,fin.knob[1]);gr.addColorStop(1,fin.knob[2]);
+  g.fillStyle=gr;g.beginPath();g.arc(c,c,256,0,7);g.fill();
+  g.strokeStyle='rgba(255,255,255,.08)';g.lineWidth=4;g.beginPath();g.arc(c,c,240,Math.PI*1.15,Math.PI*1.85);g.stroke();
+  const col=playing?ORA:'#9ea3af';
+  g.save();g.shadowColor=col;g.shadowBlur=playing?30:0;g.fillStyle=col;
+  if(playing){g.fillRect(c-38,c-52,26,104);g.fillRect(c+12,c-52,26,104)}else{g.beginPath();g.moveTo(c-30,c-56);g.lineTo(c+52,c);g.lineTo(c-30,c+56);g.closePath();g.fill()}
+  g.restore();cTex.needsUpdate=true;
+}
+function setFinish(name){
+  fin=FIN[name];bodyMat.color.setHex(fin.body);rimMat.color.setHex(fin.rim);
+  paintFace();paintWheel(true);centerState=null;paintCenter();
+  document.querySelectorAll('.sw button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.c===name));
+  try{localStorage.setItem('subforge-pod2-finish',name)}catch(e){}
+}
+document.querySelectorAll('.sw button').forEach(b=>b.onclick=()=>setFinish(b.dataset.c));
+let shadow;
+{const[c,g,t]=canvasTex(256,256);const r=g.createRadialGradient(128,128,0,128,128,128);r.addColorStop(0,'rgba(0,0,0,.6)');r.addColorStop(1,'rgba(0,0,0,0)');g.fillStyle=r;g.fillRect(0,0,256,256);t.needsUpdate=true;
+ shadow=new THREE.Mesh(new THREE.PlaneGeometry(9,3),new THREE.MeshBasicMaterial({map:t,transparent:true,depthWrite:false}));shadow.rotation.x=-Math.PI/2;shadow.position.y=-H/2-1.4;scene.add(shadow)}
+
+/* ---------- screen UI, drawn in the plugin's language ---------- */
+const SCREENS=['SPECTRUM','NOW PLAYING','BASS','SCOPE'];
+const ACC=[0x6a52ff,0xff6fa6,0xff8a3a,0x9b6bff];
+const bars=new Float32Array(40);
+const specAt=f=>{const b=f/(actx.sampleRate/an.fftSize),i=Math.floor(b),t=b-i,a=Math.max(freq[i]??-140,-140),c=Math.max(freq[i+1]??-140,-140);return a+(c-a)*t};
+function rrect(g,x,y,w,h,r){g.beginPath();g.moveTo(x+r,y);g.arcTo(x+w,y,x+w,y+h,r);g.arcTo(x+w,y+h,x,y+h,r);g.arcTo(x,y+h,x,y,r);g.arcTo(x,y,x+w,y,r);g.closePath()}
+const bandE=[0,0];
+function drawScreen(t){
+  const g=sg,w=800,h=600,playing=!audio.paused;
+  if(actx){an.getFloatFrequencyData(freq);an.getFloatTimeDomainData(timeBuf);bandE[0]+=(clamp((specAt(SUB1F)+80)/55,0,1)-bandE[0])*.3;bandE[1]+=(clamp((specAt(SUB2F)+80)/55,0,1)-bandE[1])*.3}
+  const bgr=g.createLinearGradient(0,0,0,h);bgr.addColorStop(0,'#11131a');bgr.addColorStop(1,'#08090d');g.fillStyle=bgr;g.fillRect(0,0,w,h);
+  // status bar
+  g.textBaseline='middle';g.textAlign='center';g.fillStyle='#c9cdd6';g.font=F(800,20);g.fillText(SCREENS[S.screen],w/2,34);
+  g.fillStyle=playing?ORA:'#8a909c';
+  if(playing){g.beginPath();g.moveTo(30,22);g.lineTo(50,34);g.lineTo(30,46);g.fill()}else{g.fillRect(30,22,7,24);g.fillRect(43,22,7,24)}
+  g.strokeStyle='#9aa0ad';g.lineWidth=2.5;rrect(g,w-80,23,46,22,5);g.stroke();
+  const bt=g.createLinearGradient(w-76,0,w-38,0);bt.addColorStop(0,VIO);bt.addColorStop(1,ORA);g.fillStyle=bt;rrect(g,w-76,27,34,14,3);g.fill();g.fillStyle='#9aa0ad';g.fillRect(w-33,29,4,10);
+  g.fillStyle='rgba(255,255,255,.06)';g.fillRect(24,64,w-48,1);
+  [drawSpectrum,drawNow,drawBass,drawScope][S.screen](g,w,h,t,playing);
+  SCREENS.forEach((_,i)=>{g.fillStyle=i===S.screen?'#e8ebf2':'#3d424f';g.beginPath();g.arc(w/2-30+i*20,h-16,4,0,7);g.fill()});
+  if(S.overlay>0){
+    g.globalAlpha=Math.min(1,S.overlay);
+    g.fillStyle='rgba(16,17,22,.92)';rrect(g,90,h-150,w-180,80,20);g.fill();g.strokeStyle='rgba(255,255,255,.1)';g.lineWidth=1.5;g.stroke();
+    const isVol=S.overlayKind==='vol',v=isVol?S.volume:S.bassDb/18;
+    g.fillStyle='#d6d9e0';g.font=F(800,18);g.textAlign='left';g.fillText(isVol?'VOLUME':'BASS',120,h-110);
+    g.fillStyle='#22252e';rrect(g,250,h-121,w-380,22,11);g.fill();
+    const gr=g.createLinearGradient(250,0,w-130,0);gr.addColorStop(0,VIO);gr.addColorStop(.55,PINK);gr.addColorStop(1,ORA);
+    g.save();g.shadowColor=v>.5?ORA:VIO;g.shadowBlur=16;g.fillStyle=gr;rrect(g,250,h-121,Math.max(22,(w-380)*v),22,11);g.fill();g.restore();
+    g.globalAlpha=1;
+  }
+  if(!S.everPlayed){g.fillStyle=`rgba(236,238,245,${.5+.3*Math.sin(t/400)})`;g.font=F(700,20);g.textAlign='center';g.fillText('Press the centre button to play',w/2,h-50)}
+  scrTex.needsUpdate=true;
+  glowStrip.material.color.setHex(ACC[S.screen]);glowStrip.material.opacity=.55+(playing?.45*Math.max(bandE[0],bandE[1]):.1);
+}
+// plugin-style spectrum with violet/orange sub bands
+const fxS=f=>20+740*Math.log2(f/10)/Math.log2(32),xfS=x=>10*Math.pow(32,(x-20)/740); // 10..320 Hz
+function drawSpectrum(g,w,h,t,playing){
+  const top=84,base=h-60;
+  g.font=F(700,13);g.textAlign='center';
+  [10,20,40,80,160,320].forEach(f=>{const x=Math.round(fxS(f))+.5;g.strokeStyle='rgba(255,255,255,.06)';g.lineWidth=1;g.beginPath();g.moveTo(x,top+18);g.lineTo(x,base);g.stroke();g.fillStyle='rgba(190,196,210,.5)';g.fillText(f,x,top+4)});
+  const pts=[];
+  if(actx)for(let x=0;x<=w;x+=3)pts.push(base-clamp((specAt(xfS(x))+92)/72,0,1)*(base-top-30));
+  if(pts.length){const fl=g.createLinearGradient(0,top,0,base);fl.addColorStop(0,'rgba(120,126,142,.6)');fl.addColorStop(1,'rgba(52,55,66,.3)');g.beginPath();g.moveTo(0,base);pts.forEach((y,i)=>g.lineTo(i*3,y));g.lineTo(w,base);g.closePath();g.fillStyle=fl;g.fill()}
+  const bell=(f0,sig,gain,stops,glow,e)=>{
+    const amp=playing?.75+.4*e:.95,py=base-(base-top-40)*clamp((gain+10)/26,.25,1)*amp;
+    g.beginPath();g.moveTo(0,base);for(let x=0;x<=w;x+=3){const o=Math.log2(xfS(x)/f0);g.lineTo(x,base-(base-py)*Math.exp(-o*o/(2*sig*sig)))}g.lineTo(w,base);g.closePath();
+    const gr=g.createLinearGradient(0,py,0,base);stops.forEach(s=>gr.addColorStop(s[0],s[1]));g.save();g.globalAlpha=.95;g.shadowColor=glow;g.shadowBlur=30;g.fillStyle=gr;g.fill();g.restore();
+  };
+  bell(SUB1F,.6,S.bassDb,[[0,'#4b3fff'],[.45,'#6a52ff'],[.8,'#a46bff'],[1,'#d77cff']],'#5d4dff',bandE[0]);
+  bell(SUB2F,.7,S.bassDb*.55,[[0,'#ff8a3a'],[.4,'#ff7a5c'],[.75,'#ff6fa6'],[1,'#ff6ae0']],'#ff7340',bandE[1]);
+  if(pts.length){g.beginPath();pts.forEach((y,i)=>i?g.lineTo(i*3,y):g.moveTo(0,y));g.strokeStyle='rgba(235,238,248,.18)';g.lineWidth=1.2;g.stroke()}
+  progress(g,w,h-40,false);
+}
+function progress(g,w,y,big){
+  const px=40,pw=w-80,fr=audio.duration?audio.currentTime/audio.duration:0,th=big?12:6;
+  g.fillStyle='#1f222b';rrect(g,px,y,pw,th,th/2);g.fill();
+  const gr=g.createLinearGradient(px,0,px+pw,0);gr.addColorStop(0,VIO);gr.addColorStop(.55,PINK);gr.addColorStop(1,ORA);g.fillStyle=gr;rrect(g,px,y,Math.max(th,pw*fr),th,th/2);g.fill();
+  if(big){g.save();g.shadowColor='#fff';g.shadowBlur=10;g.fillStyle='#fff';g.beginPath();g.arc(px+pw*fr,y+th/2,10,0,7);g.fill();g.restore();
+    g.fillStyle='#9aa0ad';g.font=F(700,20);g.textAlign='left';g.fillText(fmtT(audio.currentTime),px,y+42);g.textAlign='right';g.fillText('-'+fmtT((audio.duration||0)-audio.currentTime),px+pw,y+42)}
+}
+function drawNow(g,w,h,t,playing){
+  const ax=40,ay=92,as=230;
+  g.save();g.shadowColor=VIO;g.shadowBlur=playing?40:16;g.fillStyle='#000';rrect(g,ax,ay,as,as,16);g.fill();g.restore();
+  g.save();rrect(g,ax,ay,as,as,16);g.clip();if(cover.complete&&cover.naturalWidth)g.drawImage(cover,ax,ay,as,as);
+  const gl=g.createLinearGradient(ax,ay,ax+as,ay+as);gl.addColorStop(0,'rgba(255,255,255,.18)');gl.addColorStop(.4,'rgba(255,255,255,0)');g.fillStyle=gl;g.fillRect(ax,ay,as,as);g.restore();
+  g.strokeStyle='rgba(255,255,255,.12)';g.lineWidth=2;rrect(g,ax,ay,as,as,16);g.stroke();
+  const tx=300,maxW=w-tx-30;g.textAlign='left';g.fillStyle='#f1f3f8';g.font=F(800,30);
+  let tt=title;while(g.measureText(tt).width>maxW&&tt.length>4)tt=tt.slice(0,-2);if(tt!==title)tt=tt.trim()+'…';
+  g.fillText(tt,tx,122);g.fillStyle='#a3a8b5';g.font=F(600,22);g.fillText(artist,tx,162);
+  g.fillStyle=ORA;g.font=F(800,14);g.fillText('BASS +'+S.bassDb.toFixed(0)+' dB',tx,198);
+  const bx=tx,by=320,bw=w-tx-36,n=bars.length;
+  for(let i=0;i<n;i++){let v=0;if(actx&&playing){const f=30*Math.pow(12000/30,i/(n-1));v=clamp((specAt(f)+95)/70,0,1)}bars[i]=v>bars[i]?v:bars[i]*.9;
+    const bh=4+bars[i]*96,x=bx+i*(bw/n),gr=g.createLinearGradient(0,by-100,0,by);gr.addColorStop(0,ORA);gr.addColorStop(.5,PINK);gr.addColorStop(1,VIO);g.fillStyle=gr;rrect(g,x,by-bh,bw/n-3,bh,2);g.fill()}
+  progress(g,w,404,true);
+}
+// a plugin LCD tile
+function lcd(g,x,y,w,h,col,bgTop,bgBot,label,value,unit){
+  const gr=g.createLinearGradient(0,y,0,y+h);gr.addColorStop(0,bgTop);gr.addColorStop(1,bgBot);g.fillStyle=gr;rrect(g,x,y,w,h,18);g.fill();
+  g.strokeStyle='rgba(0,0,0,.8)';g.lineWidth=2;g.stroke();
+  g.save();rrect(g,x,y,w,h,18);g.clip();const sh=g.createLinearGradient(x,y,x+w*.6,y+h);sh.addColorStop(0,'rgba(255,255,255,.1)');sh.addColorStop(.45,'rgba(255,255,255,.02)');sh.addColorStop(.46,'rgba(255,255,255,0)');g.fillStyle=sh;g.fillRect(x,y,w,h);g.restore();
+  g.fillStyle='rgba(255,255,255,.25)';for(let yy=y+24;yy<y+h-20;yy+=7)g.fillRect(x+w-20,yy,8,1.5);
+  g.save();g.shadowColor=col;g.shadowBlur=18;g.fillStyle=col;rrect(g,x+w*.15,y+h-4,w*.7,3,2);g.fill();g.restore();
+  g.textAlign='left';g.fillStyle=col;g.font=F(800,14);g.fillText(label,x+18,y+28);
+  g.save();g.shadowColor=col;g.shadowBlur=14;g.fillStyle='#fff';g.font=F(600,56);g.fillText(value,x+16,y+h/2+16);const vw=g.measureText(value).width;g.font=F(600,22);g.fillStyle=col;g.fillText(unit,x+24+vw,y+h/2+22);g.restore();
+}
+function drawBass(g,w,h,t,playing){
+  // big drawn knob
+  const cx=210,cy=318,r=118,a0=Math.PI*.75,a1=Math.PI*2.25,v=S.bassDb/18;
+  g.lineCap='round';g.lineWidth=14;g.strokeStyle='#1c1f27';g.beginPath();g.arc(cx,cy,r+34,a0,a1);g.stroke();
+  const ag=g.createLinearGradient(cx-r,0,cx+r,0);ag.addColorStop(0,VIO);ag.addColorStop(.55,PINK);ag.addColorStop(1,ORA);
+  g.save();g.shadowColor=ORA;g.shadowBlur=20;g.strokeStyle=ag;g.beginPath();g.arc(cx,cy,r+34,a0,a0+(a1-a0)*Math.max(.01,v));g.stroke();g.restore();
+  g.save();g.shadowColor='rgba(0,0,0,.8)';g.shadowBlur=30;g.shadowOffsetY=16;
+  const kg=g.createRadialGradient(cx,cy-r*.8,10,cx,cy,r*1.1);kg.addColorStop(0,'#4a4d57');kg.addColorStop(.45,'#2c2e35');kg.addColorStop(1,'#18191d');g.fillStyle=kg;g.beginPath();g.arc(cx,cy,r,0,7);g.fill();g.restore();
+  g.strokeStyle='rgba(255,255,255,.12)';g.lineWidth=2;g.beginPath();g.arc(cx,cy,r-2,Math.PI*1.15,Math.PI*1.85);g.stroke();
+  const ia=a0+(a1-a0)*v;g.save();g.shadowColor=ORA;g.shadowBlur=14;g.strokeStyle=ORA;g.lineWidth=7;g.beginPath();g.moveTo(cx+Math.cos(ia)*r*.5,cy+Math.sin(ia)*r*.5);g.lineTo(cx+Math.cos(ia)*r*.86,cy+Math.sin(ia)*r*.86);g.stroke();g.restore();
+  [a0,a1].forEach(a=>{g.fillStyle='#7a7f8c';g.beginPath();g.arc(cx+Math.cos(a)*(r+58),cy+Math.sin(a)*(r+58),4,0,7);g.fill()});
+  g.lineCap='butt';g.textAlign='center';g.fillStyle='#a3a8b5';g.font=F(800,16);g.fillText('BASS',cx,cy+r+62);
+  // LCD tiles
+  lcd(g,430,96,330,150,'#7d8bff','#17204a','#0b0f28','SUB 1  ·  '+SUB1F+' Hz','+'+S.bassDb.toFixed(1),'dB');
+  lcd(g,430,270,330,150,'#ff9a3d','#3a210c','#160a04','SUB 2  ·  '+SUB2F+' Hz','+'+(S.bassDb*.55).toFixed(1),'dB');
+  // live level
+  g.fillStyle='#1c1f27';rrect(g,430,444,330,10,5);g.fill();
+  const lv=Math.max(bandE[0],bandE[1]),lg=g.createLinearGradient(430,0,760,0);lg.addColorStop(0,VIO);lg.addColorStop(1,ORA);g.fillStyle=lg;rrect(g,430,444,Math.max(10,330*lv),10,5);g.fill();
+}
+let scopePk=.3;
+function drawScope(g,w,h){
+  const mid=(h+64)/2;g.strokeStyle='rgba(255,255,255,.05)';g.lineWidth=1;for(let x=0;x<=w;x+=80){g.beginPath();g.moveTo(x,74);g.lineTo(x,h-30);g.stroke()}
+  g.strokeStyle='rgba(255,255,255,.1)';g.beginPath();g.moveTo(0,mid);g.lineTo(w,mid);g.stroke();
+  if(!actx)return;
+  let st=0;for(let i=1;i<2048;i++)if(timeBuf[i-1]<0&&timeBuf[i]>=0){st=i;break}
+  let pk=0;for(let i=0;i<timeBuf.length;i++)pk=Math.max(pk,Math.abs(timeBuf[i]));scopePk=Math.max(pk,scopePk*.985,.08);
+  const amp=(h-150)/2/scopePk,path=()=>{g.beginPath();for(let i=0;i<2048;i++){const x=i/2047*w,y=mid-(timeBuf[st+i]||0)*amp;i?g.lineTo(x,y):g.moveTo(x,y)}};
+  const lg=g.createLinearGradient(0,0,w,0);lg.addColorStop(0,VIO);lg.addColorStop(.55,PINK);lg.addColorStop(1,ORA);
+  g.save();path();g.strokeStyle=lg;g.lineWidth=7;g.shadowColor='#8a5cff';g.shadowBlur=26;g.globalAlpha=.55;g.stroke();path();g.lineWidth=2.4;g.shadowBlur=6;g.globalAlpha=1;g.stroke();path();g.strokeStyle='rgba(255,255,255,.8)';g.lineWidth=1;g.shadowBlur=0;g.stroke();g.restore();
+}
+
+/* ---------- interaction ---------- */
+let yaw=-.42,pitch=.12,tYaw=yaw,tPitch=pitch,dist=40,tDist=40,lastUse=0;
+const ray=new THREE.Raycaster(),ndc=new THREE.Vector2();
+let mode=null,sx=0,sy=0,sYaw=0,sPitch=0,lastAng=0,accAng=0,stepAcc=0,press={x:0,y:0,until:0},centerPress=0,spinVis=0;
+function hit(e,objs){const r=cv.getBoundingClientRect();ndc.set((e.clientX-r.left)/r.width*2-1,-(e.clientY-r.top)/r.height*2+1);ray.setFromCamera(ndc,camera);return ray.intersectObjects(objs,false)[0]}
+function wheelLocal(p){const v=wheel.worldToLocal(p.clone());return{a:Math.atan2(v.y,v.x),r:Math.hypot(v.x,v.y)}}
+function nextScreen(){S.screen=(S.screen+1)%SCREENS.length;paintWheel()}
+cv.addEventListener('pointerdown',e=>{
+  cv.setPointerCapture(e.pointerId);sx=e.clientX;sy=e.clientY;lastUse=performance.now();
+  const h=hit(e,[cTop,wheelTop,screen]);
+  if(h&&h.object===cTop){mode='center';centerPress=1;return}
+  if(h&&h.object===wheelTop){const w=wheelLocal(h.point);if(w.r<CR+.05){mode='center';centerPress=1;return}mode='wheel';lastAng=w.a;accAng=0;stepAcc=0;return}
+  if(h&&h.object===screen){mode='screen';return}
+  mode='orbit';sYaw=tYaw;sPitch=tPitch;cv.classList.add('grabbing');
+});
+cv.addEventListener('pointermove',e=>{
+  if(!mode)return;lastUse=performance.now();
+  if(mode==='orbit'){tYaw=sYaw+(e.clientX-sx)*.008;tPitch=clamp(sPitch+(e.clientY-sy)*.006,-.9,.9);return}
+  if(mode==='wheel'){
+    const h=hit(e,[wheelTop,cTop]);if(!h)return;const w=wheelLocal(h.point);
+    let d=w.a-lastAng;if(d>Math.PI)d-=Math.PI*2;if(d<-Math.PI)d+=Math.PI*2;lastAng=w.a;accAng+=d;stepAcc-=d;spinVis-=d;
+    const step=Math.PI/14;while(Math.abs(stepAcc)>=step){const dir=Math.sign(stepAcc);stepAcc-=dir*step;spin(dir)}
+  }
+});
+cv.addEventListener('pointerup',e=>{
+  cv.classList.remove('grabbing');
+  if(mode==='center'){toggle();tick()}
+  else if(mode==='screen'&&Math.hypot(e.clientX-sx,e.clientY-sy)<6)nextScreen();
+  else if(mode==='wheel'&&Math.abs(accAng)<.25){
+    const h=hit(e,[wheelTop]);if(h){const a=wheelLocal(h.point).a,deg=a*180/Math.PI;
+      const zone=deg>45&&deg<135?'menu':deg<-45&&deg>-135?'play':Math.abs(deg)<=45?'next':'prev';
+      press={x:Math.cos(a),y:Math.sin(a),until:performance.now()+140};
+      if(zone==='menu')nextScreen();else if(zone==='play')toggle();
+      else if(zone==='next')audio.currentTime=Math.min(audio.duration||0,audio.currentTime+10);
+      else audio.currentTime=audio.currentTime<3?0:Math.max(0,audio.currentTime-10);
+      tick()}
+  }
+  mode=null;centerPress=0;
+});
+function spin(dir){
+  initAudio();tick();
+  if(S.screen===2){S.bassDb=clamp(S.bassDb+dir,0,18);S.overlayKind='bass'}else{S.volume=clamp(S.volume+dir*.04,0,1);S.overlayKind='vol'}
+  S.overlay=2.2;applyAudio();paintWheel();
+}
+cv.addEventListener('wheel',e=>{e.preventDefault();tDist=clamp(tDist+Math.sign(e.deltaY)*2.5,26,70)},{passive:false});
+cv.addEventListener('dblclick',e=>{if(!hit(e,[wheelTop,cTop,screen]))tYaw=Math.abs(tYaw)>1.5?-.42:Math.PI});
+addEventListener('keydown',e=>{
+  if(e.code==='Space'){e.preventDefault();toggle()}
+  else if(e.code==='ArrowUp'){e.preventDefault();spin(1)}else if(e.code==='ArrowDown'){e.preventDefault();spin(-1)}
+  else if(e.code==='ArrowRight')audio.currentTime=Math.min(audio.duration||0,audio.currentTime+10);
+  else if(e.code==='ArrowLeft')audio.currentTime=Math.max(0,audio.currentTime-10);
+  else if(e.key==='m'||e.key==='M')nextScreen();
+});
+
+/* ---------- loop ---------- */
+function resize(){
+  const w=cv.clientWidth,h=cv.clientHeight;renderer.setSize(w,h,false);camera.aspect=w/h;
+  const k=Math.tan(camera.fov*Math.PI/360),fitH=(H+2.6)/2/k,fitW=(W+3)/2/k/camera.aspect;
+  tDist=dist=Math.max(fitH,fitW)*1.05;camera.updateProjectionMatrix();
+}
+addEventListener('resize',resize);
+const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
+let prev=performance.now();
+function loop(t){
+  requestAnimationFrame(loop);const dt=Math.min(.05,(t-prev)/1000);prev=t;
+  if(!mode&&!reduced&&t-lastUse>5000)tYaw+=(-.42+Math.sin(t/2600)*.35-tYaw)*.01;
+  yaw+=(tYaw-yaw)*.12;pitch+=(tPitch-pitch)*.12;dist+=(tDist-dist)*.12;
+  dev.rotation.set(pitch,yaw,0);
+  const bob=reduced?0:Math.sin(t/1400)*.12;dev.position.y=.6+bob;shadow.material.opacity=.9-bob;
+  camera.position.set(0,1.2,dist);camera.lookAt(0,.4,0);
+  const pr=t<press.until?1:0;wheel.rotation.x+=((pr?press.y*.05:0)-wheel.rotation.x)*.3;wheel.rotation.y+=((pr?-press.x*.05:0)-wheel.rotation.y)*.3;
+  center.position.z+=((centerPress?WH-.03:WH)-center.position.z)*.4;
+  S.overlay=Math.max(0,S.overlay-dt);
+  paintCenter();drawScreen(t);
+  renderer.render(scene,camera);
+}
+let f0='studio';try{f0=localStorage.getItem('subforge-pod2-finish')||f0}catch(e){}
+if(!FIN[f0])f0='studio';
+resize();setFinish(f0);paintBack();
+(document.fonts?document.fonts.ready:Promise.resolve()).then(()=>{paintFace();paintWheel(true);paintBack()});
+requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>
